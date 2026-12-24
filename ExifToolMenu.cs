@@ -1,8 +1,8 @@
 // One exe: installer, right-click viewer and ExifTool updater. C# 5 / .NET Framework, so Windows' own csc.exe builds it.
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.IO.Pipes;
@@ -15,14 +15,18 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("ExifTool Menu")]
 [assembly: AssemblyProduct("ExifTool Menu")]
-[assembly: AssemblyDescription("View file metadata from the right-click menu")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyDescription("View and edit file metadata from the right-click menu")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 
 static class Program
@@ -30,8 +34,6 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
         string mode = args.Length > 0 ? args[0] : "";
         bool quiet = args.Contains("--quiet");
         try
@@ -40,19 +42,30 @@ static class Program
             else if (mode == "--install") { Setup.Install(delegate { }); Tell(quiet, "Installed."); }
             else if (mode == "--update") Tell(quiet, ExifTool.Update(delegate { }));
             else if (mode == "--uninstall") { Setup.Uninstall(); Tell(quiet, "ExifTool Menu was removed."); }
-            else Application.Run(new SetupForm());
+            else Show(() => new SetupForm());
             return 0;
         }
         catch (Exception e)
         {
-            if (!quiet) MessageBox.Show(e.Message, "ExifTool Menu", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!quiet) MessageBox.Show(e.Message, "ExifTool Menu", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
     }
 
+    internal static readonly string Exe = Assembly.GetExecutingAssembly().Location;
+
+    static void Show(Func<Window> window) // made after Start, because windows need its styles
+    {
+        var app = Theme.Start();
+        app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+        app.Run(window());
+    }
+
     static void Tell(bool quiet, string text)
     {
-        if (!quiet) MessageBox.Show(text, "ExifTool Menu", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (quiet) return;
+        Theme.Start();
+        Message.Show(null, "ExifTool Menu", text);
     }
 
     // Explorer starts one process per selected file, so the first one collects the rest into its window.
@@ -68,7 +81,7 @@ static class Program
                 catch (AbandonedMutexException) { owner = true; }
                 if (!owner && Collector.Send(file)) return;
             }
-            Application.Run(new ViewerForm(file, owner ? first : null));
+            Show(() => new ViewerForm(file, owner ? first : null));
         }
     }
 }
@@ -118,7 +131,10 @@ static class Collector
 
 class Tag
 {
-    public string Group, Name, Value;
+    public string Group { get; set; }
+    public string Name { get; set; }
+    public string Value { get; set; }
+    public string Id; // Name is the readable one, Id the one ExifTool writes with
 }
 
 static class ExifTool
@@ -233,10 +249,22 @@ static class ExifTool
         catch (UnauthorizedAccessException) { }
     }
 
-    public static List<Tag> Read(string file)
+    // Two passes in one run: readable names, then tag names to edit by. The path goes via stdin so any Unicode name survives.
+    public static List<Tag> Read(string file, params string[] options)
     {
-        // Same tags as plain "exiftool file", plus duplicates; the path goes via stdin so any Unicode name survives.
-        return Parse(Run(Exe(Current()), "-a", "-G1", "-t", "-charset", "filename=utf8", file));
+        var read = new[] { "-a", "-G1", "-t", "-charset", "filename=utf8" }.Concat(options).ToArray();
+        var rows = Parse(Run(Exe(Current()), read.Concat(new[] { file, "-execute", "-s" }).Concat(read).Concat(new[] { file }).ToArray()));
+        int half = rows.Count / 2;
+        var tags = rows.Take(half).ToList();
+        for (int i = 0; i < half; i++) tags[i].Id = rows[half + i].Name;
+        return tags;
+    }
+
+    // The full value for editing: list items joined by "; ", line breaks kept. Null if ExifTool does not return it.
+    public static string Value(string file, string tag)
+    {
+        try { return Ops.Unesc(Run(Exe(Current()), "-s3", "-ec", "-sep", "; ", "-charset", "filename=utf8", "-" + tag, file).TrimEnd('\r', '\n')); }
+        catch (InvalidDataException) { return null; }
     }
 
     internal static List<Tag> Parse(string text)
@@ -247,23 +275,81 @@ static class ExifTool
 
     static string Run(string exe, params string[] args)
     {
-        var info = new ProcessStartInfo(exe, "-@ -")
-        {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe),
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-        };
-        using (var p = Process.Start(info))
+        using (var p = Start(exe, args))
         {
             var errors = p.StandardError.ReadToEndAsync();
-            byte[] input = new UTF8Encoding(false).GetBytes(string.Join("\n", args) + "\n");
-            p.StandardInput.BaseStream.Write(input, 0, input.Length);
-            p.StandardInput.BaseStream.Close();
             string output = p.StandardOutput.ReadToEnd();
             p.WaitForExit();
             if (output.Trim() == "") throw new InvalidDataException("ExifTool could not read this file. " + errors.Result.Trim());
             return output;
         }
+    }
+
+    static Process Start(string exe, IList<string> args)
+    {
+        string first = "";
+        if (args.Count > 1 && args[0].Equals("-config", StringComparison.OrdinalIgnoreCase)) // refused inside an argument file
+        {
+            first = "-config \"" + args[1] + "\" ";
+            args = args.Skip(2).ToList();
+        }
+        var info = new ProcessStartInfo(exe, first + "-@ -")
+        {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe),
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        var p = Process.Start(info);
+        byte[] input = new UTF8Encoding(false).GetBytes(string.Join("\n", args) + "\n");
+        p.StandardInput.BaseStream.Write(input, 0, input.Length);
+        p.StandardInput.BaseStream.Close();
+        return p;
+    }
+
+    // Reports each line as it arrives. With saveTo, normal output goes to that file, which is only replaced when there is something to save.
+    public static int Stream(IList<string> args, Action<string> line, string saveTo, Action<Process> started)
+    {
+        using (var p = Start(Exe(Current()), args))
+        {
+            started(p);
+            p.ErrorDataReceived += (s, e) => { if (e.Data != null) line(e.Data); };
+            p.BeginErrorReadLine();
+            if (saveTo == null)
+            {
+                string text;
+                while ((text = p.StandardOutput.ReadLine()) != null) line(text);
+                p.WaitForExit();
+                return p.ExitCode;
+            }
+            string part = saveTo + ".part";
+            try
+            {
+                long size;
+                using (var f = File.Create(part))
+                {
+                    if (args.Contains("-csv")) f.Write(new byte[] { 0xEF, 0xBB, 0xBF }, 0, 3); // so Excel reads accents correctly
+                    long before = f.Length;
+                    p.StandardOutput.BaseStream.CopyTo(f);
+                    size = f.Length - before;
+                }
+                p.WaitForExit();
+                if (size == 0 || p.ExitCode < 0) throw new InvalidDataException("There was nothing to save.");
+                File.Copy(part, saveTo, true);
+                return p.ExitCode;
+            }
+            finally { File.Delete(part); }
+        }
+    }
+
+    // exiftool.exe starts Perl as a child process, so the whole tree has to stop.
+    public static void Kill(Process p)
+    {
+        try
+        {
+            if (p == null || p.HasExited) return;
+            Process.Start(new ProcessStartInfo("taskkill.exe", "/T /F /PID " + p.Id) { UseShellExecute = false, CreateNoWindow = true }).Dispose();
+        }
+        catch (InvalidOperationException) { } // already finished
     }
 }
 
@@ -285,14 +371,14 @@ static class Setup
 
     public static bool Installed { get { return File.Exists(Exe); } }
 
-    static bool RunningInstalled { get { return Application.ExecutablePath.Equals(Exe, StringComparison.OrdinalIgnoreCase); } }
+    static bool RunningInstalled { get { return Program.Exe.Equals(Exe, StringComparison.OrdinalIgnoreCase); } }
 
     public static void Install(Action<string> say)
     {
         Directory.CreateDirectory(Dir);
         if (!RunningInstalled)
         {
-            try { File.WriteAllBytes(Exe, File.ReadAllBytes(Application.ExecutablePath)); }
+            try { File.WriteAllBytes(Exe, File.ReadAllBytes(Program.Exe)); }
             catch (IOException) { throw new IOException("Close any open metadata windows, then try again."); }
         }
         ExifTool.Update(say);
@@ -300,7 +386,7 @@ static class Setup
         foreach (string ext in Extensions)
             using (var verb = Registry.CurrentUser.CreateSubKey(Assoc + "." + ext + @"\shell\ExifToolMenu"))
             {
-                verb.SetValue("", "View Metadata (ExifTool)");
+                verb.SetValue("", "View/Edit Metadata (ExifTool)");
                 verb.SetValue("Icon", "\"" + Exe + "\",0");
                 verb.SetValue("MultiSelectModel", "Player"); // without it Explorer hides the entry above 15 files
                 using (var command = verb.CreateSubKey("command")) command.SetValue("", "\"" + Exe + "\" --view \"%1\"");
@@ -308,7 +394,7 @@ static class Setup
         using (var key = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
             key.SetValue("DisplayName", "ExifTool Menu");
-            key.SetValue("DisplayVersion", "1.0.0");
+            key.SetValue("DisplayVersion", "1.2.0");
             key.SetValue("DisplayIcon", Exe);
             key.SetValue("InstallLocation", Dir);
             key.SetValue("UninstallString", "\"" + Exe + "\" --uninstall");
@@ -331,17 +417,12 @@ static class Setup
         SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
         if (!Directory.Exists(Dir)) return;
         if (!RunningInstalled) { Directory.Delete(Dir, true); return; }
-        Application.ApplicationExit += delegate { DeleteSelf(); };
         AppDomain.CurrentDomain.ProcessExit += delegate { DeleteSelf(); };
     }
-
-    static bool deleting;
 
     // A running exe cannot delete itself, so cmd does it just after exit.
     static void DeleteSelf()
     {
-        if (deleting) return;
-        deleting = true;
         Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + Dir + "\"")
         {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath()
@@ -359,55 +440,34 @@ static class Setup
     static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
 }
 
-class BaseForm : Form
-{
-    protected BaseForm()
-    {
-        Font = SystemFonts.MessageBoxFont;
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        StartPosition = FormStartPosition.CenterScreen;
-        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-    }
-
-    // From a worker thread; the window may already be gone.
-    protected void Ui(Action action)
-    {
-        try { BeginInvoke(action); }
-        catch (InvalidOperationException) { }
-    }
-}
-
 class SetupForm : BaseForm
 {
-    readonly Label text = new Label { AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(3, 3, 3, 16) };
-    readonly Button install = new Button { AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
-    readonly Button remove = new Button { AutoSize = true, Padding = new Padding(8, 2, 8, 2), Text = "&Uninstall" };
+    readonly TextBlock heading = new TextBlock { FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) };
+    readonly TextBlock text = Muted("");
+    readonly Button install = Primary(""), remove = new Button { Content = "Uninstall", Margin = new Thickness(8, 0, 0, 0) };
 
     public SetupForm()
     {
-        Text = "ExifTool Menu";
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = MinimizeBox = false;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        var buttons = new FlowLayoutPanel { AutoSize = true };
-        buttons.Controls.AddRange(new Control[] { install, remove });
-        var layout = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Padding = new Padding(16), Dock = DockStyle.Fill };
-        layout.Controls.Add(text);
-        layout.Controls.Add(buttons);
-        Controls.Add(layout);
-        AcceptButton = install;
-        install.Click += async delegate
-        {
-            await Work(delegate { Setup.Install(s => Ui(delegate { text.Text = s; })); });
-        };
+        Title = "ExifTool Menu";
+        Width = 460;
+        SizeToContent = SizeToContent.Height;
+        ResizeMode = ResizeMode.CanMinimize;
+        install.IsDefault = true;
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 24, 0, 0) };
+        buttons.Children.Add(install);
+        buttons.Children.Add(remove);
+        var body = new StackPanel { Margin = new Thickness(24, 12, 24, 24) };
+        body.Children.Add(heading);
+        body.Children.Add(text);
+        body.Children.Add(buttons);
+        Content = body;
+        install.Click += async delegate { await Work(delegate { Setup.Install(s => Ui(delegate { text.Text = s; })); }); };
         remove.Click += delegate
         {
-            if (MessageBox.Show(this, "Remove the menu entry and its copy of ExifTool?", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            if (!Message.Ask(this, "Uninstall ExifTool Menu", "This removes the right-click entry and its copy of ExifTool. Your files are not touched.", "Uninstall")) return;
             try { Setup.Uninstall(); }
-            catch (Exception e) { MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-            MessageBox.Show(this, "ExifTool Menu was removed.", Text);
+            catch (Exception e) { Message.Show(this, Title, e.Message); return; }
+            Message.Show(this, Title, "ExifTool Menu was removed.");
             Close();
         };
         ShowState();
@@ -417,81 +477,110 @@ class SetupForm : BaseForm
     {
         string version = ExifTool.Current();
         bool ready = Setup.Installed && version != null;
+        heading.Text = ready ? "ExifTool Menu is installed" : "Install ExifTool Menu";
         text.Text = ready
-            ? "Installed, with ExifTool " + version + ".\n\nRight-click a photo, video, audio file, PDF, document or font and choose View Metadata (ExifTool). On Windows 11 it is under Show more options."
-            : "Adds View Metadata (ExifTool) to the right-click menu for photos, videos, audio, PDFs, documents and fonts.\n\nThis downloads ExifTool (about 11 MB) from its official site and keeps it updated. No admin rights needed.";
-        install.Text = ready ? "&Check for updates" : "&Install";
-        remove.Visible = Setup.Installed;
+            ? "Right-click a photo, video, PDF or other file and choose View/Edit Metadata (ExifTool). On Windows 11 it is under Show more options.\n\nExifTool " + version
+            : "Adds View/Edit Metadata (ExifTool) to the right-click menu for photos, videos, audio, PDFs, documents and fonts.\n\nExifTool is downloaded from its official site (11 MB) and kept up to date.";
+        install.Content = ready ? "Check for updates" : "Install";
+        remove.Visibility = Setup.Installed ? Visibility.Visible : Visibility.Collapsed;
     }
 
     async Task Work(Action job)
     {
-        install.Enabled = remove.Enabled = false;
+        install.IsEnabled = remove.IsEnabled = false;
         try { await Task.Run(job); }
-        catch (Exception e) { MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
-        install.Enabled = remove.Enabled = true;
+        catch (Exception e) { Message.Show(this, Title, e.Message); }
+        install.IsEnabled = remove.IsEnabled = true;
         ShowState();
     }
 }
 
-// Without double buffering, rows can stay blank after the list refills.
-class SmoothList : ListView
+class FileRow
 {
-    public SmoothList() { DoubleBuffered = true; }
+    public string Path { get; set; }
+    public string Name { get { return System.IO.Path.GetFileName(Path); } }
 }
 
 class ViewerForm : BaseForm
 {
-    readonly ComboBox files = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList, Visible = false, AccessibleName = "File" };
-    readonly TextBox filter = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, AccessibleName = "Filter tags" };
-    readonly ListView list = new SmoothList { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, ShowItemToolTips = true, HideSelection = false, AccessibleName = "Metadata" };
-    readonly ToolStripStatusLabel count = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
-    readonly ToolStripStatusLabel version = new ToolStripStatusLabel();
+    readonly ObservableCollection<FileRow> files = new ObservableCollection<FileRow>();
+    readonly ListBox side = Named(new ListBox { Width = 200, Padding = new Thickness(8, 0, 0, 8), Visibility = Visibility.Collapsed }, "Files");
+    readonly ListBox list = Named(new ListBox { SelectionMode = SelectionMode.Extended, Padding = new Thickness(9, 0, 0, 8) }, "Metadata");
+    readonly TextBox search = Named(new TextBox { Tag = "Search tags", Width = 220, Padding = new Thickness(8, 0, 30, 0), VerticalAlignment = VerticalAlignment.Center }, "Search tags");
+    readonly Image picture = new Image { MaxWidth = 96, MaxHeight = 64, Margin = new Thickness(0, 0, 16, 0) };
+    readonly TextBlock name = new TextBlock { FontSize = 20, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock message = Muted(""), count = Muted(""), version = Muted("");
     readonly Dictionary<string, List<Tag>> cache = new Dictionary<string, List<Tag>>();
-    readonly List<string> paths = new List<string>();
+    readonly List<string> view = new List<string>(); // extra reading options from the View menu
     List<Tag> tags = new List<Tag>();
     Task ready;
+    bool closed;
 
     public ViewerForm(string file, Mutex first)
     {
-        ClientSize = new Size(760, 640);
-        MinimumSize = new Size(420, 300);
-        KeyPreview = true;
+        Width = 780;
+        Height = 720;
+        MinWidth = 620;
+        MinHeight = 360;
 
-        var copyAll = new Button { Text = "Copy &All", AutoSize = true };
-        var bar = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 3, Padding = new Padding(4) };
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bar.Controls.Add(new Label { Text = "&Filter:", AutoSize = true, Anchor = AnchorStyles.Left });
-        bar.Controls.Add(filter);
-        bar.Controls.Add(copyAll);
-        var status = new StatusStrip();
-        status.Items.AddRange(new ToolStripItem[] { count, version });
-        Controls.AddRange(new Control[] { list, bar, files, status });
+        var glass = new TextBlock { Text = "\uE721", FontSize = 13, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), IsHitTestVisible = false };
+        glass.SetResourceReference(TextBlock.FontFamilyProperty, "Icons");
+        glass.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        var find = new Grid();
+        find.Children.Add(search);
+        find.Children.Add(glass);
+        var top = Row(MenuBar(), find);
+        top.Margin = new Thickness(14, 4, 24, 0);
 
-        list.Columns.Add("Tag");
-        list.Columns.Add("Value");
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Copy value", null, delegate { CopySelected(false); });
-        menu.Items.Add("Copy tag and value", null, delegate { CopySelected(true); });
-        menu.Opening += (s, e) => e.Cancel = list.SelectedItems.Count == 0;
-        list.ContextMenuStrip = menu;
+        name.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+        var header = new DockPanel { Margin = new Thickness(24, 16, 24, 4), MinHeight = 64 };
+        DockPanel.SetDock(picture, Dock.Left);
+        header.Children.Add(picture);
+        header.Children.Add(name);
 
-        list.Resize += delegate { SizeColumns(); };
-        list.KeyDown += (s, e) => { if (e.Control && e.KeyCode == Keys.C) CopySelected(false); };
-        KeyDown += (s, e) =>
+        var foot = Row(count, version);
+        foot.Margin = new Thickness(24, 8, 24, 12);
+        count.FontSize = version.FontSize = 12;
+        message.HorizontalAlignment = HorizontalAlignment.Center;
+        message.VerticalAlignment = VerticalAlignment.Center;
+        message.TextAlignment = TextAlignment.Center;
+        message.Margin = new Thickness(48);
+
+        var middle = new Grid();
+        middle.Children.Add(list);
+        middle.Children.Add(message);
+        var main = new DockPanel();
+        DockPanel.SetDock(header, Dock.Top);
+        main.Children.Add(header);
+        main.Children.Add(middle);
+        side.Margin = new Thickness(6, 16, 0, 0);
+        var body = new DockPanel();
+        DockPanel.SetDock(top, Dock.Top);
+        DockPanel.SetDock(foot, Dock.Bottom);
+        DockPanel.SetDock(side, Dock.Left);
+        foreach (var part in new UIElement[] { top, foot, side, main }) body.Children.Add(part);
+        Content = body;
+
+        list.SetResourceReference(ItemsControl.ItemTemplateProperty, "TagRow");
+        list.GroupStyle.Add(new GroupStyle { HeaderTemplate = (DataTemplate)FindResource("TagGroup") });
+        list.ContextMenu = new ContextMenu();
+        list.ContextMenu.Items.Add(Item("Edit value...", EditTag));
+        list.ContextMenu.Items.Add(Item("Delete tag...", DeleteTag));
+        list.ContextMenu.Items.Add(new Separator());
+        list.ContextMenu.Items.Add(Item("Copy value", delegate { CopySelected(false); }));
+        list.ContextMenu.Items.Add(Item("Copy tag and value", delegate { CopySelected(true); }));
+        list.ContextMenuOpening += (s, e) => e.Handled = list.SelectedItems.Count == 0;
+        list.MouseDoubleClick += (s, e) => { if (e.ChangedButton == MouseButton.Left && ItemsControl.ContainerFromElement(list, (DependencyObject)e.OriginalSource) is ListBoxItem) EditTag(); };
+        list.AddHandler(ToolTipOpeningEvent, new ToolTipEventHandler(OnlyIfCut));
+        side.ItemsSource = files;
+        side.SetResourceReference(ItemsControl.ItemTemplateProperty, "FileRow");
+        side.SelectionChanged += delegate { ShowFile(); };
+        search.TextChanged += delegate { Fill(); };
+        PreviewKeyDown += Keys;
+
+        Closed += delegate { closed = true; };
+        Loaded += delegate
         {
-            if (e.KeyCode == Keys.Escape && !files.DroppedDown) Close();
-            if (e.Control && e.KeyCode == Keys.F) filter.Focus();
-        };
-        filter.TextChanged += delegate { Fill(); };
-        copyAll.Click += delegate { Copy(string.Join(Environment.NewLine, tags.Select(t => "[" + t.Group + "]\t" + t.Name + "\t" + t.Value))); };
-        files.SelectedIndexChanged += delegate { ShowFile(); };
-
-        Shown += delegate
-        {
-            SizeColumns();
             ready = Prepare();
             AddFile(file);
             if (first == null) return;
@@ -501,6 +590,135 @@ class ViewerForm : BaseForm
                 finally { Ui(delegate { first.ReleaseMutex(); }); }
             });
         };
+    }
+
+    // Left part fills, right part keeps its size.
+    static DockPanel Row(UIElement left, UIElement right)
+    {
+        var row = new DockPanel();
+        DockPanel.SetDock(right, Dock.Right);
+        row.Children.Add(right);
+        row.Children.Add(left);
+        return row;
+    }
+
+    void Keys(object sender, KeyEventArgs e)
+    {
+        bool control = Keyboard.Modifiers == ModifierKeys.Control;
+        if (e.Key == Key.Escape && search.Text != "") search.Clear();
+        else if (e.Key == Key.Escape && Keyboard.FocusedElement is MenuItem) return;
+        else if (e.Key == Key.Escape) Close();
+        else if (control && e.Key == Key.F) { search.Focus(); search.SelectAll(); }
+        else if (control && e.Key == Key.O) PickFiles();
+        else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.C) CopyAll();
+        else if (list.IsKeyboardFocusWithin && control && e.Key == Key.C) CopySelected(false);
+        else if (list.IsKeyboardFocusWithin && e.Key == Key.Enter) EditTag();
+        else if (list.IsKeyboardFocusWithin && e.Key == Key.Delete) DeleteTag();
+        else return;
+        e.Handled = true;
+    }
+
+    static void OnlyIfCut(object sender, ToolTipEventArgs e)
+    {
+        var text = e.OriginalSource as TextBlock;
+        if (text == null) return;
+        var whole = new TextBlock { Text = text.Text, FontFamily = text.FontFamily, FontSize = text.FontSize };
+        whole.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        e.Handled = whole.DesiredSize.Width <= text.ActualWidth + 1;
+    }
+
+    Menu MenuBar()
+    {
+        var bar = new Menu { VerticalAlignment = VerticalAlignment.Center };
+        var file = AddMenu(bar, "_File", Ops.Rename, Ops.Sort, null, Ops.Report, Ops.Import, null, Ops.Extract, Ops.Sidecar);
+        file.Items.Insert(0, Item("Add files...", PickFiles, "Ctrl+O"));
+        file.Items.Insert(1, new Separator());
+        var edit = AddMenu(bar, "_Edit", Ops.Details, Ops.SetTag, Ops.SetFromFile, Ops.CopyFrom, null, Ops.DeleteTag, Ops.RemoveAll, null, Ops.Restore, Ops.DeleteBackups);
+        edit.Items.Add(new Separator());
+        edit.Items.Add(Item("Copy all as text", CopyAll, "Ctrl+Shift+C"));
+        AddMenu(bar, "_Dates", Ops.ShiftDates, Ops.SetDates, Ops.FileDates);
+        AddMenu(bar, "_Location", Ops.SetLocation, Ops.RemoveLocation, null, Ops.Geotag, Ops.ExportTrack);
+        var show = AddMenu(bar, "_View");
+        Toggle(show, "Unknown tags", "-U");
+        Toggle(show, "Raw values", "-n");
+        Toggle(show, "Timed data in videos (slow)", "-ee3");
+        var tools = AddMenu(bar, "_Tools", Ops.Compare, Ops.Validate, Ops.Repair, null, Ops.Command, null);
+        tools.Items.Add(Item("ExifTool manual", delegate { Process.Start("https://exiftool.org/exiftool_pod.html"); }));
+        tools.Items.Add(Item("List of tag names", delegate { Process.Start("https://exiftool.org/TagNames/index.html"); }));
+        return bar;
+    }
+
+    static MenuItem Item(string title, Action action, string keys = "")
+    {
+        var item = new MenuItem { Header = title, InputGestureText = keys };
+        item.Click += delegate { action(); };
+        return item;
+    }
+
+    MenuItem AddMenu(Menu bar, string title, params Op[] ops)
+    {
+        var menu = new MenuItem { Header = title };
+        foreach (var each in ops)
+        {
+            var op = each;
+            menu.Items.Add(op == null ? (Control)new Separator() : Item(op.Title + "...", delegate { Open(op, null); }));
+        }
+        bar.Items.Add(menu);
+        return menu;
+    }
+
+    void Toggle(MenuItem menu, string title, string option)
+    {
+        var item = new MenuItem { Header = title, IsCheckable = true };
+        item.Click += delegate
+        {
+            if (item.IsChecked) view.Add(option); else view.Remove(option);
+            cache.Clear();
+            ShowFile();
+        };
+        menu.Items.Add(item);
+    }
+
+    void PickFiles()
+    {
+        var dialog = new OpenFileDialog { Multiselect = true, Filter = "All files|*.*" };
+        if (dialog.ShowDialog(this) == true) foreach (string f in dialog.FileNames) AddFile(f);
+    }
+
+    Tag Selected { get { return (Tag)list.SelectedItem; } }
+    string Current { get { return side.SelectedIndex < 0 ? null : files[side.SelectedIndex].Path; } }
+
+    // With raw values shown, # makes ExifTool read and write the raw value too.
+    string Spec(Tag t) { return t.Group + ":" + t.Id + (view.Contains("-n") ? "#" : ""); }
+
+    async void EditTag()
+    {
+        var tag = Selected;
+        if (tag == null) return;
+        string path = Current, spec = Spec(tag);
+        string value = await Task.Run(() => ExifTool.Value(path, spec)) ?? tag.Value;
+        if (!closed && path == Current) Open(Ops.SetTag, new Dictionary<string, string> { { "Tag", spec }, { "Value", value } });
+    }
+
+    void DeleteTag()
+    {
+        if (Selected != null) Open(Ops.DeleteTag, new Dictionary<string, string> { { "Tag", Spec(Selected) } });
+    }
+
+    void Open(Op op, Dictionary<string, string> preset)
+    {
+        if (ExifTool.Current() == null || Current == null) { count.Text = "ExifTool is still downloading. Try again in a moment."; return; }
+        int at = side.SelectedIndex;
+        var form = new ToolForm(this, op, files.Select(f => f.Path).ToList(), at, preset);
+        form.ShowDialog();
+        if (!form.Changed) return;
+        for (int i = 0; i < files.Count; i++)
+        {
+            string now;
+            if (form.Moved.TryGetValue(files[i].Path, out now) && !File.Exists(files[i].Path)) files[i] = new FileRow { Path = now }; // if it still exists it was copied
+        }
+        cache.Clear();
+        if (side.SelectedIndex == at) ShowFile(form.Result); else side.SelectedIndex = at;
     }
 
     // Updates in the background, except when there is no ExifTool to read with yet.
@@ -517,75 +735,86 @@ class ViewerForm : BaseForm
     async void ShowUpdate(Task<string> update)
     {
         try { version.Text = await update; }
-        catch (Exception e) { version.Text = "ExifTool " + ExifTool.Current() + " (update failed)"; version.ToolTipText = e.Message; }
+        catch (Exception e) { version.Text = "ExifTool " + ExifTool.Current() + " (update failed)"; version.ToolTip = e.Message; }
     }
 
     void AddFile(string path)
     {
-        if (paths.Contains(path)) return;
-        paths.Add(path);
-        files.Items.Add(Path.GetFileName(path));
-        files.Visible = paths.Count > 1;
-        if (paths.Count == 1) files.SelectedIndex = 0;
+        if (files.Any(f => f.Path == path)) return;
+        files.Add(new FileRow { Path = path });
+        if (files.Count == 1) side.SelectedIndex = 0;
+        if (files.Count == 2) side.Visibility = Visibility.Visible;
     }
 
-    async void ShowFile()
+    async void ShowFile(string note = null)
     {
-        string path = paths[files.SelectedIndex];
-        Text = Path.GetFileName(path) + " - Metadata";
+        string path = Current;
+        if (path == null) return;
+        Title = Path.GetFileName(path) + " - Metadata";
+        name.Text = Path.GetFileName(path);
+        name.ToolTip = path;
+        ShowPicture(path);
         List<Tag> found;
         if (!cache.TryGetValue(path, out found))
         {
             tags = new List<Tag>();
             Fill();
-            count.Text = "Reading...";
+            count.Text = "";
+            message.Text = "Reading...";
             try
             {
                 await ready;
-                found = await Task.Run(() => ExifTool.Read(path));
+                var options = view.ToArray();
+                found = await Task.Run(() => ExifTool.Read(path, options));
+                if (!options.SequenceEqual(view)) return; // the view changed meanwhile and is being read again
+                found.RemoveAll(t => t.Id == "ExifToolVersion"); // already in the corner
                 cache[path] = found;
             }
             catch (Exception e)
             {
-                if (path == paths[files.SelectedIndex]) count.Text = e.Message;
+                if (path == Current) message.Text = e.Message;
                 return;
             }
-            if (IsDisposed || path != paths[files.SelectedIndex]) return;
+            if (closed || path != Current) return;
         }
         tags = found;
         Fill();
+        if (note != null) count.Text = note;
+    }
+
+    async void ShowPicture(string path)
+    {
+        BitmapSource image = null;
+        try { image = await Task.Run(() => Shell.Thumbnail(path, 192)); }
+        catch (Exception) { } // a broken thumbnail handler only costs the picture
+        if (path != Current) return;
+        picture.Source = image;
+        picture.Visibility = image == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     void Fill()
     {
-        string want = filter.Text.Trim();
+        string want = search.Text.Trim();
         var shown = tags.Where(t => (t.Group + " " + t.Name + " " + t.Value).IndexOf(want, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
-        list.BeginUpdate();
-        list.Items.Clear();
-        list.Groups.Clear();
-        var groups = shown.Select(t => t.Group).Distinct().ToDictionary(g => g, g => new ListViewGroup(g));
-        list.Groups.AddRange(groups.Values.ToArray());
-        list.Items.AddRange(shown.Select(t => new ListViewItem(new[] { t.Name, t.Value }, groups[t.Group]) { ToolTipText = t.Value }).ToArray());
-        list.EndUpdate();
+        var grouped = new ListCollectionView(shown);
+        grouped.GroupDescriptions.Add(new PropertyGroupDescription("Group"));
+        list.ItemsSource = grouped;
+        list.SelectedIndex = -1;
+        message.Text = shown.Count > 0 || tags.Count == 0 ? "" : "No tags match \u201C" + want + "\u201D.";
         count.Text = shown.Count == tags.Count ? tags.Count + " tags" : shown.Count + " of " + tags.Count + " tags";
-    }
-
-    void SizeColumns()
-    {
-        list.Columns[0].Width = list.ClientSize.Width * 2 / 5;
-        list.Columns[1].Width = list.ClientSize.Width - list.Columns[0].Width - SystemInformation.VerticalScrollBarWidth;
     }
 
     void CopySelected(bool names)
     {
-        Copy(string.Join(Environment.NewLine, list.SelectedItems.Cast<ListViewItem>()
-            .Select(i => names ? i.Text + "\t" + i.SubItems[1].Text : i.SubItems[1].Text)));
+        Copy(string.Join(Environment.NewLine, tags.Where(t => list.SelectedItems.Contains(t)).Select(t => names ? t.Name + "\t" + t.Value : t.Value)));
     }
+
+    void CopyAll() { Copy(string.Join(Environment.NewLine, tags.Select(t => "[" + t.Group + "]\t" + t.Name + "\t" + t.Value))); }
 
     void Copy(string text)
     {
         if (text == "") return;
-        try { Clipboard.SetText(text); }
+        try { Clipboard.SetText(text); count.Text = "Copied"; }
         catch (ExternalException) { count.Text = "Another program is using the clipboard. Try again."; }
     }
 }
