@@ -10,6 +10,12 @@
     </Setter>
   </Style>
 
+  <Style x:Key="RowFocus">
+    <Setter Property="Control.Template">
+      <Setter.Value><ControlTemplate><Rectangle RadiusX="4" RadiusY="4" Stroke="{DynamicResource Outline}"/></ControlTemplate></Setter.Value>
+    </Setter>
+  </Style>
+
   <Style x:Key="MutedText" TargetType="TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
     <Setter Property="TextWrapping" Value="Wrap"/>
@@ -59,6 +65,17 @@
     <Setter Property="Background" Value="{DynamicResource Accent}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
     <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+  </Style>
+
+  <Style x:Key="Icon" TargetType="Button">
+    <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+    <Setter Property="FontFamily" Value="{StaticResource Icons}"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="Template">
+      <Setter.Value><ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value>
+    </Setter>
+    <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource Text}"/></Trigger></Style.Triggers>
   </Style>
 
   <!-- Scroll bars: a thin thumb that widens under the pointer -->
@@ -209,10 +226,13 @@
             <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="1,1,32,1" MinHeight="0" Padding="0" BorderThickness="0" Background="Transparent">
               <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Margin="7,0" Focusable="False"/></ControlTemplate></TextBox.Template>
             </TextBox>
-            <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" VerticalOffset="4" AllowsTransparency="True" Focusable="False">
-              <Border Background="{DynamicResource Popup}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6" Padding="4" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+            <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" HorizontalOffset="-12" VerticalOffset="4" AllowsTransparency="True" Focusable="False">
+              <Grid Margin="12,0,12,16">
+                <Border CornerRadius="6" Background="{DynamicResource Popup}"><Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.28"/></Border.Effect></Border>
+                <Border Background="{DynamicResource Popup}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6" Padding="4" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
               </Border>
+              </Grid>
             </Popup>
           </Grid>
           <ControlTemplate.Triggers>
@@ -245,8 +265,11 @@
               <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/>
               <TextBlock x:Name="key" Grid.Column="1" Margin="32,0,0,0" Foreground="{DynamicResource Muted}" Text="{TemplateBinding InputGestureText}"/>
               <Path x:Name="tick" Grid.Column="1" Data="M0,4 L3.5,7.5 L10,1" Stroke="{DynamicResource Text}" StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"/>
-              <Popup x:Name="PART_Popup" IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}" Placement="Bottom" HorizontalOffset="-10" VerticalOffset="9" AllowsTransparency="True" Focusable="False">
+              <Popup x:Name="PART_Popup" IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}" Placement="Bottom" HorizontalOffset="-22" VerticalOffset="9" AllowsTransparency="True" Focusable="False">
+                <Grid Margin="12,0,12,16">
+                <Border CornerRadius="6" Background="{DynamicResource Popup}"><Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.28"/></Border.Effect></Border>
                 <Border Background="{DynamicResource Popup}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6" Padding="4" MinWidth="200"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/></Border>
+              </Grid>
               </Popup>
             </Grid>
           </Border>
@@ -264,7 +287,10 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ContextMenu">
-          <Border Background="{DynamicResource Popup}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6" Padding="4" MinWidth="180"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/></Border>
+          <Grid Margin="0,0,12,16">
+                <Border CornerRadius="6" Background="{DynamicResource Popup}"><Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.28"/></Border.Effect></Border>
+                <Border Background="{DynamicResource Popup}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6" Padding="4" MinWidth="180"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/></Border>
+              </Grid>
         </ControlTemplate>
       </Setter.Value>
     </Setter>
@@ -274,7 +300,7 @@
   <Style TargetType="ListBoxItem">
     <Setter Property="Foreground" Value="{DynamicResource Text}"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource RowFocus}"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ListBoxItem">
@@ -282,7 +308,6 @@
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
             <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource Selected}"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Outline}"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
@@ -302,13 +327,30 @@
   </Style>
   <DataTemplate x:Key="TagRow">
     <Grid>
-      <Grid.ColumnDefinitions><ColumnDefinition Width="2*" MaxWidth="260"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="2*" MaxWidth="240"/><ColumnDefinition Width="3*"/><ColumnDefinition Width="24"/></Grid.ColumnDefinitions>
       <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,16,0" ToolTip="{Binding Name}"/>
       <TextBlock Grid.Column="1" Text="{Binding Value}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}"/>
+      <Button x:Name="edit" Grid.Column="2" Style="{StaticResource Icon}" Content="&#xE70F;" ToolTip="Edit" AutomationProperties.Name="Edit" Visibility="Hidden"/>
     </Grid>
+    <DataTemplate.Triggers>
+      <MultiDataTrigger>
+        <MultiDataTrigger.Conditions>
+          <Condition Binding="{Binding CanEdit}" Value="True"/>
+          <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True"/>
+        </MultiDataTrigger.Conditions>
+        <Setter TargetName="edit" Property="Visibility" Value="Visible"/>
+      </MultiDataTrigger>
+      <MultiDataTrigger>
+        <MultiDataTrigger.Conditions>
+          <Condition Binding="{Binding CanEdit}" Value="True"/>
+          <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True"/>
+        </MultiDataTrigger.Conditions>
+        <Setter TargetName="edit" Property="Visibility" Value="Visible"/>
+      </MultiDataTrigger>
+    </DataTemplate.Triggers>
   </DataTemplate>
   <DataTemplate x:Key="TagGroup">
-    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource Text}" Margin="15,18,0,4"/>
+    <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource Text}" Margin="15,20,0,4"><Run Text="{Binding Name.Title, Mode=OneTime}"/><Run Text="{Binding Name.Code, Mode=OneTime}" FontWeight="Normal" FontSize="12" Foreground="{DynamicResource Muted}"/></TextBlock>
   </DataTemplate>
   <DataTemplate x:Key="FileRow">
     <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/>

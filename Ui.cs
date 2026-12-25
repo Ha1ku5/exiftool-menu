@@ -38,13 +38,15 @@ static class Theme
         int at = dark ? 4 : 16;
         var accent = shades != null && shades.Length >= 32 ? Color.FromRgb(shades[at], shades[at + 1], shades[at + 2]) : dark ? Color.FromRgb(0x60, 0xCD, 0xFF) : Color.FromRgb(0, 0x5F, 0xB8);
 
-        Set("Back", 0xFFFFFF, 0x202020);
-        Set("Field", 0xFFFFFF, 0x2A2A2A);
-        Set("Button", 0xFAFAFA, 0x303030);
-        Set("Popup", 0xFFFFFF, 0x2C2C2C);
-        Set("Hover", 0xF5F5F5, 0x292929);
-        Set("Selected", 0xEBEBEB, 0x3A3A3A);
-        Set("Border", 0xD6D6D6, 0x434343);
+        Set("Back", 0xFFFFFF, 0x272727);  // content
+        Set("Base", 0xF3F3F3, 0x1C1C1C);  // the frame around it: menus, file list, button strip
+        Set("Line", 0xE4E4E4, 0x353535);
+        Set("Field", 0xFFFFFF, 0x303030);
+        Set("Button", 0xFDFDFD, 0x363636);
+        Set("Popup", 0xFFFFFF, 0x2E2E2E);
+        Set("Hover", 0xF5F5F5, 0x2F2F2F);
+        Set("Selected", 0xE2E2E2, 0x3A3A3A);
+        Set("Border", 0xD0D0D0, 0x4A4A4A);
         Set("Outline", 0x858585, 0x9A9A9A);
         Set("Thumb", 0x8A8A8A, 0x9A9A9A);
         Set("Text", 0x1A1A1A, 0xF2F2F2);
@@ -54,8 +56,8 @@ static class Theme
         Set("OnAccent", dark ? Colors.Black : Colors.White);
         if (SystemParameters.HighContrast)
         {
-            foreach (string key in new[] { "Back", "Field", "Popup" }) Set(key, SystemColors.WindowColor);
-            foreach (string key in new[] { "Border", "Outline", "Thumb", "Text", "Muted", "Error" }) Set(key, SystemColors.WindowTextColor);
+            foreach (string key in new[] { "Back", "Base", "Field", "Popup" }) Set(key, SystemColors.WindowColor);
+            foreach (string key in new[] { "Border", "Line", "Outline", "Thumb", "Text", "Muted", "Error" }) Set(key, SystemColors.WindowTextColor);
             foreach (string key in new[] { "Hover", "Selected", "Button" }) Set(key, SystemColors.ControlColor);
             Set("Accent", SystemColors.HighlightColor);
             Set("OnAccent", SystemColors.HighlightTextColor);
@@ -76,7 +78,7 @@ static class Theme
     {
         var handle = new WindowInteropHelper(window).Handle;
         if (handle == IntPtr.Zero) return;
-        var back = ((SolidColorBrush)Application.Current.Resources["Back"]).Color;
+        var back = ((SolidColorBrush)window.Background).Color;
         int on = dark ? 1 : 0, color = back.R | back.G << 8 | back.B << 16;
         DwmSetWindowAttribute(handle, 20, ref on, 4);
         DwmSetWindowAttribute(handle, 35, ref color, 4);
@@ -93,6 +95,7 @@ class BaseForm : Window
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
         FontSize = 14;
         UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display); // sharper small text
         SetResourceReference(BackgroundProperty, "Back");
         SetResourceReference(ForegroundProperty, "Text");
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -110,10 +113,24 @@ class BaseForm : Window
         SourceInitialized += delegate
         {
             var handle = new WindowInteropHelper(this).Handle;
+            SetWindowLong(handle, -16, GetWindowLong(handle, -16) & ~0x30000); // no minimize or maximize
             SetWindowLong(handle, -20, GetWindowLong(handle, -20) | 1); // dialog frame: no icon
             SendMessage(handle, 0x80, (IntPtr)0, IntPtr.Zero);
             SendMessage(handle, 0x80, (IntPtr)1, IntPtr.Zero);
         };
+    }
+
+    // Content above, buttons on a strip below.
+    protected static DockPanel WithButtons(UIElement content, UIElement buttons)
+    {
+        var strip = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(24, 16, 24, 16), Child = buttons };
+        strip.SetResourceReference(Border.BackgroundProperty, "Base");
+        strip.SetResourceReference(Border.BorderBrushProperty, "Line");
+        var body = new DockPanel();
+        DockPanel.SetDock(strip, Dock.Bottom);
+        body.Children.Add(strip);
+        body.Children.Add(content);
+        return body;
     }
 
     protected static TextBlock Muted(string text)
@@ -150,7 +167,7 @@ class Message : BaseForm
         Width = 420;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 24, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = action == null ? "Close" : "Cancel", IsCancel = true, IsDefault = true };
         if (action != null)
         {
@@ -160,10 +177,7 @@ class Message : BaseForm
             buttons.Children.Add(yes);
         }
         buttons.Children.Add(cancel);
-        var body = new StackPanel { Margin = new Thickness(24, 12, 24, 24) };
-        body.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
-        body.Children.Add(buttons);
-        Content = body;
+        Content = WithButtons(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(24, 12, 24, 24) }, buttons);
         Loaded += delegate { cancel.Focus(); };
     }
 

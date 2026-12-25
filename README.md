@@ -4,7 +4,7 @@ Adds **View/Edit Metadata (ExifTool)** to the right-click menu for photos, RAW f
 
 ## What it does
 
-The window lists a file's metadata and follows your Windows light or dark mode and accent color. Double-click a value to edit it. The menus cover the rest, for one file, all selected files or a whole folder:
+The window lists a file's metadata and follows your Windows light or dark mode and accent color. Double-click a value, or click its pencil, to edit it. The menus cover the rest, for one file, all selected files or a whole folder:
 
 - **File:** rename and sort files by date, camera or any tag, with a preview first; export to CSV, JSON, XML, HTML or text; import edits; extract previews and cover art; create XMP sidecars
 - **Edit:** common details, any tag, copy from another file, remove all metadata, restore backups
@@ -26,13 +26,15 @@ It works on 64-bit and 32-bit Windows 10 and 11, needs no admin rights, and down
 
 On Windows 11 the entry is under **Show more options** (or Shift+right-click).
 
-To remove it, use Settings > Apps > Installed apps > ExifTool Menu, or run the setup file again.
+### Uninstall
+
+Open **ExifTool Menu** from the Start menu and click **Uninstall**, or use Settings > Apps > Installed apps > ExifTool Menu.
 
 ## Updates
 
-When you open a file's metadata and the last check was over a week ago, it checks exiftool.org in the background. A new version must match the SHA-256 checksum published on exiftool.org, and run, before it replaces the old one. To check right away, run the setup file and click **Check for updates**.
+When you open a file's metadata and the last check was over a week ago, it checks exiftool.org in the background. A new version must match the SHA-256 checksum published on exiftool.org, and run, before it replaces the old one. To check right away, open **ExifTool Menu** from the Start menu and click **Check for updates**.
 
-This updates ExifTool, not ExifTool Menu itself.
+This updates ExifTool, not ExifTool Menu itself. To update ExifTool Menu, close its windows, [download the latest setup file](https://github.com/Ha1ku5/exiftool-menu/releases/latest/download/ExifToolMenu-Setup.exe) open it and click **Update**. There is no need to uninstall first.
 
 ## Command line
 
@@ -42,6 +44,6 @@ This updates ExifTool, not ExifTool Menu itself.
 
 `powershell -ExecutionPolicy Bypass -File build.ps1 -Test` uses the C# compiler included in Windows. File types are listed in `Setup.Extensions` in `ExifToolMenu.cs`, the menu operations are in `Tools.cs`, and the look is in `Theme.xaml` and `Ui.cs`.
 
-To publish a new version, update the version numbers in `ExifToolMenu.cs` and the text in `release-notes.md`, then push a tag such as `v1.2.0`. GitHub builds, tests and publishes the installer.
+To publish a new version, update the two version numbers at the top of `ExifToolMenu.cs` and the text in `release-notes.md`, then push a tag such as `v1.2.0`. GitHub builds, tests and publishes the installer.
 
 ExifTool is by Phil Harvey: https://exiftool.org

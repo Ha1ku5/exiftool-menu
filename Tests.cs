@@ -55,6 +55,9 @@ static class Tests
         Check(Get(a, "Title") == "T", "set only if missing keeps the value");
         Check(ExifTool.Read(a).Any(t => t.Name == "Creator" && t.Id == "Creator") && ExifTool.Read(a).Any(t => t.Name == "File Name" && t.Id == "FileName"), "tag names are paired");
         Check(File.Exists(a + "_original"), "backup is made");
+        ExifTool.LoadWritable();
+        Func<string, string, string, bool> can = (file, group, id) => ExifTool.CanWrite(file, new Tag { Group = group, Id = id });
+        Check(can(a, "IFD0", "Model") && can(a, "System", "FileName") && !can(a, "System", "FileSize") && !can(a, "File", "ImageWidth") && !can("x.mp3", "ID3v2_3", "Title"), "editable values are recognised");
         Do(Ops.DeleteTag, new[] { "Tag", "Title" }, a, true);
         Check(Get(a, "Title") == null, "delete tag");
 
@@ -125,7 +128,7 @@ static class Tests
         Do(Ops.Compare, new[] { "Compare with", b }, a);
         Check(Said.Any(l => l.StartsWith("<")) && Said.Any(l => l.StartsWith(">")), "compare");
         Do(Ops.Validate, none, a);
-        Check(Said.Any(l => l.Contains("Validate")), "validate");
+        Check(Said.Any(l => l.Contains("Warning") || l == "OK"), "validate");
         Do(Ops.Repair, none, a);
         Check(Get(a, "Artist") == "X", "rebuild keeps tags");
 

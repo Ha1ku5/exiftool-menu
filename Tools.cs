@@ -12,6 +12,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -308,7 +309,7 @@ static class Ops
     public static readonly Op Validate = new Op
     {
         Title = "Check for metadata problems", Verb = "Check", Raw = true, Hint = "Changes nothing. Minor warnings are common and usually harmless.",
-        Args = get => new[] { "-validate", "-warning", "-error", "-a", "-G1" }
+        Args = get => new[] { "-validate", "-warning", "-error", "-a", "-s3" }
     };
 
     public static readonly Op Repair = new Op
@@ -441,14 +442,14 @@ class ToolForm : BaseForm
     readonly List<string> files;
     readonly int current;
     readonly Dictionary<string, Func<string>> values = new Dictionary<string, Func<string>>();
-    readonly StackPanel form = new StackPanel { Margin = new Thickness(24, 8, 24, 4) };
+    readonly StackPanel form = new StackPanel { Margin = new Thickness(24, 8, 24, 24) };
     readonly ComboBox scope = Named(new ComboBox(), "Apply to");
     readonly CheckBox subfolders = new CheckBox { Content = "Include subfolders", Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
     readonly CheckBox backup = new CheckBox { Content = "Keep a backup of the original", IsChecked = true, Margin = new Thickness(0, 12, 0, 0), ToolTip = "Saved next to the file, with _original added to its name." };
     readonly TextBox filterTag = Named(new TextBox { Tag = "Tag" }, "Filter tag"), filterText = Named(new TextBox { Tag = "Text" }, "Filter text");
     readonly CheckBox some = new CheckBox { Content = "Only files that match", Margin = new Thickness(0, 12, 0, 0) };
     readonly Grid filter = new Grid { Margin = new Thickness(26, 8, 0, 0) };
-    readonly TextBox output = Named(new TextBox { IsReadOnly = true, AcceptsReturn = true, Height = 200, Margin = new Thickness(24, 16, 24, 0), Padding = new Thickness(6, 8, 0, 0), VerticalContentAlignment = VerticalAlignment.Top,
+    readonly TextBox output = Named(new TextBox { IsReadOnly = true, AcceptsReturn = true, MaxHeight = 220, Margin = new Thickness(24, 0, 24, 24), Padding = new Thickness(6, 8, 0, 0), VerticalContentAlignment = VerticalAlignment.Top,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Visibility = Visibility.Collapsed }, "Result");
     readonly TextBlock status = Muted("");
     readonly Button run = Primary(""), close = new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
@@ -471,7 +472,7 @@ class ToolForm : BaseForm
         bool one = op == Ops.SetTag && preset != null; // editing a value from the list: only that value is needed
         Title = one ? "Edit value" : op.Title;
         AsDialog(owner);
-        Width = op.Raw ? 680 : 500;
+        Width = op.Raw && op != Ops.Validate ? 680 : 500;
         MinWidth = 420;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanResize;
@@ -486,8 +487,13 @@ class ToolForm : BaseForm
             Control input;
             var row = MakeField(field, value, out input);
             if (start == null || preset != null && field.Name == "Value") start = input;
-            if (one && field.Name == "Value") ((TextBlock)((StackPanel)row).Children[0]).Text = preset["Tag"];
+            if (one && field.Name == "Value") ((TextBlock)((StackPanel)row).Children[0]).Text = preset["Label"];
             else if (one) continue; // keeps its preset value
+            if (one)
+            {
+                input.MinHeight = 32;
+                input.PreviewKeyDown += async (s, e) => { if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) { e.Handled = true; await Go(); } }; // Shift+Enter starts a new line
+            }
             if (!field.Short) { shared = null; form.Children.Add(row); continue; }
             if (shared == null) form.Children.Add(shared = new UniformGrid { Rows = 1, Margin = new Thickness(-6, 0, -6, 0) });
             row.Margin = new Thickness(6, row.Margin.Top, 6, 0);
@@ -500,7 +506,7 @@ class ToolForm : BaseForm
         scope.SelectedIndex = files.Count > 1 && preset == null ? 1 : 0;
         scope.DropDownClosed += delegate { PickScope(); };
         scope.SelectionChanged += delegate { ShowScope(); };
-        form.Children.Add(Labelled("Apply to", scope));
+        if (!one || files.Count > 1) form.Children.Add(Labelled("Apply to", scope));
         form.Children.Add(subfolders);
         foreach (var width in new[] { new GridLength(2, GridUnitType.Star), GridLength.Auto, new GridLength(3, GridUnitType.Star) }) filter.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
         var word = Muted("contains");
@@ -521,19 +527,18 @@ class ToolForm : BaseForm
         status.VerticalAlignment = VerticalAlignment.Center;
         status.Margin = new Thickness(0, 0, 16, 0);
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
-        var foot = new DockPanel { Margin = new Thickness(24, 20, 24, 24) };
+        var foot = new DockPanel();
         DockPanel.SetDock(buttons, Dock.Right);
         foot.Children.Add(buttons);
         foot.Children.Add(status);
-        if (op.Raw) output.FontFamily = new FontFamily("Cascadia Mono, Consolas"); // ExifTool lines its columns up with spaces
+        if (op.Raw && op != Ops.Validate) output.FontFamily = new FontFamily("Cascadia Mono, Consolas"); // ExifTool lines its columns up with spaces
         output.FontSize = 13;
 
         var body = new DockPanel();
         var scroll = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, MaxHeight = SystemParameters.WorkArea.Height - 340 };
         DockPanel.SetDock(scroll, Dock.Top);
-        DockPanel.SetDock(foot, Dock.Bottom);
-        foreach (var part in new UIElement[] { scroll, foot, output }) body.Children.Add(part);
-        Content = body;
+        foreach (var part in new UIElement[] { scroll, output }) body.Children.Add(part);
+        Content = WithButtons(body, foot);
 
         run.Content = Verb;
         run.IsDefault = true;
@@ -681,8 +686,15 @@ class ToolForm : BaseForm
         try
         {
             if (WholeFolder && folder == null) throw new InvalidDataException("Choose a folder.");
+            var targets = OneFile ? new List<string> { files[current] } : files;
+            if (op == Ops.Compare)
+            {
+                string other = values["Compare with"]();
+                targets = targets.Where(f => !f.Equals(other, StringComparison.OrdinalIgnoreCase)).ToList(); // a file has no differences from itself
+                if (targets.Count == 0) throw new InvalidDataException("Choose a different file to compare with.");
+            }
             args = planned ?? Build(op, f => values[f](), Filtered ? Ops.Filter(filterTag.Text.Trim(), filterText.Text) : new string[0], backup.IsChecked == true, WholeFolder && subfolders.IsChecked == true,
-                WholeFolder ? new List<string> { folder } : OneFile ? new List<string> { files[current] } : files);
+                WholeFolder ? new List<string> { folder } : targets);
             if (op.SaveTo != null)
             {
                 save = values[op.SaveTo]();
@@ -708,6 +720,7 @@ class ToolForm : BaseForm
         seen = 0;
         form.IsEnabled = false;
         run.Content = "Stop";
+        close.Visibility = Visibility.Collapsed;
         Tell("Working...");
         int moves = 0;
         try
@@ -751,6 +764,7 @@ class ToolForm : BaseForm
             Flush();
             form.IsEnabled = true;
             run.Content = planned == null ? Verb : (values.ContainsKey(CopyBox) && values[CopyBox]() != "" ? "Copy " : op.Verb + " ") + Count(moves, "file");
+            close.Visibility = Visibility.Visible;
             close.Content = Changed || !op.Changes ? "Close" : "Cancel";
         }
     }
@@ -787,6 +801,7 @@ class ToolForm : BaseForm
             {
                 if (l.StartsWith("======== ")) seen++;
                 if (Summary.IsMatch(l)) totals.Add(l);
+                if (visible && told && l.StartsWith("======== ")) pending.Append("\r\n"); // a gap between files
                 if (visible) { told = true; pending.Append(Readable(l)).Append("\r\n"); }
             }
         }, save, p => running = p));
