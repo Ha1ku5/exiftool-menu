@@ -55,6 +55,9 @@ static class Tests
         Check(Get(a, "Title") == "T", "set only if missing keeps the value");
         Check(ExifTool.Read(a).Any(t => t.Name == "Creator" && t.Id == "Creator") && ExifTool.Read(a).Any(t => t.Name == "File Name" && t.Id == "FileName"), "tag names are paired");
         Check(File.Exists(a + "_original"), "backup is made");
+        string sum = new string('a', 64);
+        var release = AppUpdate.Parse("{\"tag_name\": \"v1.10.2\", \"assets\": [{\"digest\": \"sha256:" + sum + "\"}], \"body\": \"\\\"tag_name\\\": \\\"v9.9.9\\\"\"}");
+        Check(release[0] == "1.10.2" && release[1] == sum, "a GitHub release is read");
         ExifTool.LoadWritable();
         Func<string, string, string, bool> can = (file, group, id) => ExifTool.CanWrite(file, new Tag { Group = group, Id = id });
         Check(can(a, "IFD0", "Model") && can(a, "System", "FileName") && !can(a, "System", "FileSize") && !can(a, "File", "ImageWidth") && !can("x.mp3", "ID3v2_3", "Title"), "editable values are recognised");

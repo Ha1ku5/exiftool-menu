@@ -67,6 +67,21 @@
     <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
   </Style>
 
+  <Style x:Key="Link" TargetType="Button">
+    <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <TextBlock x:Name="t" Text="{TemplateBinding Content}" Background="Transparent" Foreground="{TemplateBinding Foreground}"/>
+          <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="t" Property="TextDecorations" Value="Underline"/></Trigger></ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource Muted}"/></Trigger></Style.Triggers>
+  </Style>
   <Style x:Key="Icon" TargetType="Button">
     <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
     <Setter Property="FontFamily" Value="{StaticResource Icons}"/>

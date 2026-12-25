@@ -34,7 +34,9 @@ Open **ExifTool Menu** from the Start menu and click **Uninstall**, or use Setti
 
 When you open a file's metadata and the last check was over a week ago, it checks exiftool.org in the background. A new version must match the SHA-256 checksum published on exiftool.org, and run, before it replaces the old one. To check right away, open **ExifTool Menu** from the Start menu and click **Check for updates**.
 
-This updates ExifTool, not ExifTool Menu itself. To update ExifTool Menu, close its windows, [download the latest setup file](https://github.com/Ha1ku5/exiftool-menu/releases/latest/download/ExifToolMenu-Setup.exe) open it and click **Update**. There is no need to uninstall first.
+ExifTool Menu itself is checked once a day against this GitHub page. When there is a new version, **Update available** appears in the bottom corner of the window. Click it to download and install that version, which must match the SHA-256 checksum GitHub publishes. Nothing is installed until you click.
+
+Versions before 1.3.0 don't have this. To update those, close the windows, [download the latest setup file](https://github.com/Ha1ku5/exiftool-menu/releases/latest/download/ExifToolMenu-Setup.exe), open it and click **Update**.
 
 ## Command line
 

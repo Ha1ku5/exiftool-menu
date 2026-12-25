@@ -28,8 +28,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("ExifTool Menu")]
 [assembly: AssemblyProduct("ExifTool Menu")]
 [assembly: AssemblyDescription("View and edit file metadata from the right-click menu")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 
 static class Program
@@ -157,6 +157,57 @@ class GroupName
     public override int GetHashCode() { return group.GetHashCode(); }
 }
 
+// New versions of ExifTool Menu itself, from its GitHub releases.
+static class AppUpdate
+{
+    const string Api = "https://api.github.com/repos/Ha1ku5/exiftool-menu/releases/latest";
+    const string Download = "https://github.com/Ha1ku5/exiftool-menu/releases/download/v{0}/ExifToolMenu-Setup.exe";
+    static string Kept { get { return Path.Combine(Setup.Dir, "latest-release.json"); } }
+
+    // The number of a version newer than this one, or null. Asks GitHub once a day unless told to ask now.
+    public static string Newer(bool now)
+    {
+        if (now || File.GetLastWriteTimeUtc(Kept) < DateTime.UtcNow.AddDays(-1)) File.WriteAllText(Kept, Ask());
+        string latest = Parse(File.ReadAllText(Kept))[0];
+        return Version.Parse(latest) > Version.Parse(Setup.AppVersion) ? latest : null;
+    }
+
+    static string Ask() { using (var web = ExifTool.Web()) return web.DownloadString(Api); }
+
+    // Version and SHA-256 of the setup file.
+    internal static string[] Parse(string json)
+    {
+        var version = Regex.Match(json, @"""tag_name"":\s*""v(\d+\.\d+\.\d+)""");
+        var sha256 = Regex.Match(json, @"""digest"":\s*""sha256:([0-9a-f]{64})""");
+        if (!version.Success || !sha256.Success) throw new InvalidDataException("GitHub returned an unexpected answer.");
+        return new[] { version.Groups[1].Value, sha256.Groups[1].Value };
+    }
+
+    // The new setup file does the installing, so it can also change how things are installed.
+    public static string Install()
+    {
+        var latest = Parse(Ask());
+        string setup = Path.Combine(Path.GetTempPath(), "ExifToolMenu-" + Guid.NewGuid().ToString("N") + ".exe");
+        try
+        {
+            using (var web = ExifTool.Web()) web.DownloadFile(string.Format(Download, latest[0]), setup);
+            ExifTool.Verify(setup, latest[1]);
+            using (var p = Process.Start(new ProcessStartInfo(setup, "--install --quiet") { UseShellExecute = false }))
+            {
+                p.WaitForExit();
+                if (p.ExitCode != 0) throw new IOException("The update could not be installed. Close other metadata windows, then try again.");
+            }
+            return latest[0];
+        }
+        finally
+        {
+            try { File.Delete(setup); }
+            catch (UnauthorizedAccessException) { } // antivirus can still hold it; it is only a temp file
+            catch (IOException) { }
+        }
+    }
+}
+
 static class ExifTool
 {
     const string Site = "https://exiftool.org/";
@@ -178,7 +229,7 @@ static class ExifTool
         return Current() == null || File.GetLastWriteTimeUtc(Stamp) < DateTime.UtcNow.AddDays(-7);
     }
 
-    static WebClient Web()
+    internal static WebClient Web()
     {
         var web = new WebClient();
         web.Headers[HttpRequestHeader.UserAgent] = "ExifToolMenu/1.0";
@@ -226,13 +277,18 @@ static class ExifTool
         return m.Groups[1].Value;
     }
 
+    internal static void Verify(string file, string sha256)
+    {
+        using (var sha = SHA256.Create())
+        using (var f = File.OpenRead(file))
+            if (!BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").Equals(sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The download did not match its published checksum, so it was not installed.");
+    }
+
     // The working version stays in place until the new one has matched its checksum and run.
     internal static void InstallZip(string zip, string version, string sha256)
     {
-        using (var sha = SHA256.Create())
-        using (var f = File.OpenRead(zip))
-            if (!BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").Equals(sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("The ExifTool download did not match its published checksum, so it was not installed.");
+        Verify(zip, sha256);
 
         string stage = Path.Combine(Root, "staging");
         if (Directory.Exists(stage)) Directory.Delete(stage, true);
@@ -420,17 +476,24 @@ static class Setup
     // This is a setup file newer than the installed copy.
     public static bool IsUpdate { get { return Installed && Version.Parse(FileVersionInfo.GetVersionInfo(Exe).FileVersion) < Assembly.GetExecutingAssembly().GetName().Version; } }
 
-    static bool RunningInstalled { get { return Program.Exe.Equals(Exe, StringComparison.OrdinalIgnoreCase); } }
+    public static bool RunningInstalled { get { return Program.Exe.Equals(Exe, StringComparison.OrdinalIgnoreCase); } }
 
     public static void Install(Action<string> say)
     {
+        bool update = IsUpdate; // ExifTool has its own weekly check, so its site being down should not stop an update
         Directory.CreateDirectory(Dir);
         if (!RunningInstalled)
         {
-            try { File.WriteAllBytes(Exe, File.ReadAllBytes(Program.Exe)); }
-            catch (IOException) { throw new IOException("Close any open metadata windows, then try again."); }
+            File.WriteAllBytes(Exe + ".new", File.ReadAllBytes(Program.Exe));
+            if (File.Exists(Exe)) File.Move(Exe, Path.Combine(Dir, Guid.NewGuid().ToString("N") + ".old")); // a running exe can be renamed but not replaced
+            File.Move(Exe + ".new", Exe);
+            foreach (string old in Directory.GetFiles(Dir, "*.old"))
+            {
+                try { File.Delete(old); }
+                catch (UnauthorizedAccessException) { } // still open, so the next update removes it
+            }
         }
-        ExifTool.Update(say);
+        if (!update || ExifTool.Current() == null) ExifTool.Update(say);
         say("Adding the right-click menu...");
         foreach (string ext in Extensions)
             using (var verb = Registry.CurrentUser.CreateSubKey(Assoc + "." + ext + @"\shell\ExifToolMenu"))
@@ -522,7 +585,23 @@ class SetupForm : BaseForm
         body.Children.Add(heading);
         body.Children.Add(text);
         Content = WithButtons(body, buttons);
-        install.Click += async delegate { await Work(delegate { Setup.Install(s => Ui(delegate { text.Text = s; })); }); };
+        install.Click += async delegate
+        {
+            string updated = null;
+            await Work(delegate
+            {
+                Action<string> say = s => Ui(delegate { text.Text = s; });
+                if (Setup.Installed && !Setup.IsUpdate)
+                {
+                    say("Checking for updates...");
+                    if (AppUpdate.Newer(true) != null) { say("Updating ExifTool Menu..."); updated = AppUpdate.Install(); return; }
+                }
+                Setup.Install(say);
+            });
+            if (updated == null) return;
+            Message.Show(this, Title, "ExifTool Menu was updated to version " + updated + ".");
+            Close(); // this window is still the old version
+        };
         remove.Click += delegate
         {
             if (!Message.Ask(this, "Uninstall ExifTool Menu", "This removes the right-click entry and its copy of ExifTool. Your files are not touched.", "Uninstall")) return;
@@ -576,6 +655,7 @@ class ViewerForm : BaseForm
     readonly Dictionary<string, List<Tag>> cache = new Dictionary<string, List<Tag>>();
     readonly List<string> view = new List<string>(); // extra reading options from the View menu
     List<Tag> tags = new List<Tag>();
+    readonly Button update = new Button { Content = "Update available", Margin = new Thickness(0, 0, 16, 0), Visibility = Visibility.Collapsed };
     Task ready;
     string shownPath;
     bool closed;
@@ -609,7 +689,18 @@ class ViewerForm : BaseForm
         header.Children.Add(frame);
         header.Children.Add(title);
 
-        var foot = Row(count, version);
+        update.SetResourceReference(StyleProperty, "Link");
+        update.Click += async delegate
+        {
+            update.IsEnabled = false;
+            update.Content = "Updating...";
+            try { update.Content = "Updated to " + await Task.Run(() => AppUpdate.Install()) + ". Reopen to use it."; }
+            catch (Exception e) { update.Content = "Update available"; update.IsEnabled = true; Message.Show(this, "Update", e.Message); }
+        };
+        var right = new StackPanel { Orientation = Orientation.Horizontal };
+        right.Children.Add(update);
+        right.Children.Add(version);
+        var foot = Row(count, right);
         foot.Margin = new Thickness(16, 7, 16, 9);
         count.FontSize = version.FontSize = 12;
         message.HorizontalAlignment = HorizontalAlignment.Center;
@@ -668,6 +759,7 @@ class ViewerForm : BaseForm
         Loaded += delegate
         {
             ready = Prepare();
+            if (Setup.RunningInstalled) CheckApp();
             AddFile(file);
             list.Focus();
             if (first == null) return;
@@ -818,6 +910,18 @@ class ViewerForm : BaseForm
         var update = Task.Run(() => ExifTool.Update(s => Ui(delegate { version.Text = s; })));
         if (missing) version.Text = await update;
         else ShowUpdate(update);
+    }
+
+    async void CheckApp()
+    {
+        try
+        {
+            string latest = await Task.Run(() => AppUpdate.Newer(false));
+            if (latest == null) return;
+            update.ToolTip = "Install ExifTool Menu " + latest + " from GitHub";
+            update.Visibility = Visibility.Visible;
+        }
+        catch (Exception) { } // offline: asked again next time
     }
 
     async void ShowUpdate(Task<string> update)
