@@ -12,7 +12,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and test
         shell: powershell
-        run: ./build.ps1 -Test
+        run: |
+          cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Test > log.txt 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content log.txt
+          # Shown on the run's page, so the reason can be read without signing in
+          if ($code) { '::error::' + ((Get-Content log.txt | Where-Object { $_ -notmatch '^ok' } | Select-Object -Last 20) -join '%0A') }
+          exit $code
       - name: Publish
         shell: powershell
         env:
